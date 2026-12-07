@@ -1,0 +1,28 @@
+name: Build NyoTromCho
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lay ScriptHookVDotNet3.dll
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R=scripthookvdotnet/scripthookvdotnet
+          TAG=$(gh release list -R $R --limit 40 --json tagName -q '.[].tagName' | grep '^v3' | head -1)
+          echo "Dung ban: $TAG"
+          gh release download "$TAG" -R $R --pattern '*.zip' --dir shvdn
+          cd shvdn && for z in *.zip; do unzip -oq "$z"; done
+          DLL=$(find . -name 'ScriptHookVDotNet3.dll' | head -1)
+          echo "Tim thay: $DLL"
+          cp "$DLL" ../ScriptHookVDotNet3.dll
+      - name: Build
+        run: dotnet build NyoTromCho.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NyoTromCho
+          path: bin/Release/net48/NyoTromCho.dll
