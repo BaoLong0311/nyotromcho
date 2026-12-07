@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using GTA;
 using GTA.Math;
 using GTA.Native;
@@ -14,6 +15,10 @@ using GTA.UI;
 
 public class NyoTromCho : Script
 {
+    [DllImport("user32.dll")]
+    static extern short GetAsyncKeyState(int vKey);
+    bool prevE = false, prevG = false, winKeyBroken = false;
+
     // ---------- CẤU HÌNH (đọc từ NyoTromCho.ini) ----------
     Vector3 zoneCenter;
     float zoneRadius;
@@ -30,6 +35,14 @@ public class NyoTromCho : Script
     float bikeDistance;
 
     int skillSpeedMin, skillSpeedMax, skillRounds;
+    float catchDistance;
+    bool showHud;
+
+    // chẩn đoán phím
+    bool keyE = false;
+    bool keyG = false;
+    int lastControl = -1;
+    int lastControlTime = 0;
 
     string sellNpcModel, sellBlipName;
     Vector3 sellPos;
@@ -63,6 +76,7 @@ public class NyoTromCho : Script
         LoadConfig();
         Tick += OnTick;
         Aborted += OnAborted;
+        KeyDown += OnKeyDown;
     }
 
     // ===================== CONFIG =====================
@@ -105,6 +119,8 @@ public class NyoTromCho : Script
         skillSpeedMin = s.GetValue<int>("Skillbar", "SpeedMin", 2500);
         skillSpeedMax = s.GetValue<int>("Skillbar", "SpeedMax", 5000);
         skillRounds = s.GetValue<int>("Skillbar", "Rounds", 2);
+        catchDistance = s.GetValue<float>("Dogs", "CatchDistance", 2.5f);
+        showHud = s.GetValue<bool>("Dogs", "ShowHud", true);
 
         sellNpcModel = s.GetValue<string>("Sell", "NpcModel", "a_m_m_hillbilly_02");
         sellPos = new Vector3(
@@ -124,6 +140,7 @@ public class NyoTromCho : Script
     // ===================== VÒNG LẶP CHÍNH =====================
     void OnTick(object sender, EventArgs e)
     {
+        PollWindowsKeys();
         Ped player = Game.Player.Character;
         if (player == null || !player.Exists()) return;
 
@@ -167,6 +184,73 @@ public class NyoTromCho : Script
         if (holding) HandleHolding(player);
 
         HandleSelling(player);
+
+        if (showHud) DrawHud(player, hour, active, inZone);
+        keyE = false;
+        keyG = false;
+    }
+
+    // Đường dự phòng: đọc thẳng trạng thái phím E/G của hệ thống
+    void PollWindowsKeys()
+    {
+        if (winKeyBroken) return;
+        try
+        {
+            bool e = (GetAsyncKeyState(0x45) & 0x8000) != 0;
+            bool g = (GetAsyncKeyState(0x47) & 0x8000) != 0;
+            if (e && !prevE) keyE = true;
+            if (g && !prevG) keyG = true;
+            prevE = e; prevG = g;
+        }
+        catch (Exception) { winKeyBroken = true; }
+    }
+
+    void OnKeyDown(object sender, System.Windows.Forms.KeyEventArgs e)
+    {
+        if (e.KeyCode == System.Windows.Forms.Keys.E) keyE = true;
+        if (e.KeyCode == System.Windows.Forms.Keys.G) keyG = true;
+    }
+
+    // Nút "hành động": chỉ dùng phím E (và các lệnh E của game: Context/Pickup/Còi xe).
+    static readonly int[] ActionControls = new int[] { 51, 38, 86 };
+
+    bool ActionPressed()
+    {
+        if (keyE) return true;
+        foreach (int c in ActionControls)
+            if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, c)
+                || Function.Call<bool>(Hash.IS_CONTROL_JUST_PRESSED, 0, c))
+                return true;
+        return false;
+    }
+
+    bool ReleasePressed()
+    {
+        return keyG
+            || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, 47)
+            || Function.Call<bool>(Hash.IS_CONTROL_JUST_PRESSED, 0, 47);
+    }
+
+    void DrawHud(Ped player, int hour, bool active, bool inZone)
+    {
+        for (int i = 0; i < 360; i++)
+        {
+            if (Function.Call<bool>(Hash.IS_DISABLED_CONTROL_JUST_PRESSED, 0, i))
+            {
+                lastControl = i; lastControlTime = Game.GameTime;
+            }
+        }
+        if (keyE) { lastControl = 9999; lastControlTime = Game.GameTime; }
+
+        Ped nd = GetNearbyDog(player);
+        string dist = nd == null ? "-" : player.Position.DistanceTo(nd.Position).ToString("0.0") + "m";
+        string btn = (Game.GameTime - lastControlTime < 3000)
+            ? (lastControl == 9999 ? "phim E (KeyDown)" : "control " + lastControl) : "-";
+        DrawText2D(0.5f, 0.2f,
+            "~y~NyoTromCho~w~ | Gio:" + hour + (active ? " (ON)" : " (OFF)") +
+            " | Trong vung:" + (inZone ? "CO" : "KHONG") +
+            " | Cho:" + dogs.Count + " | Gan nhat:" + dist +
+            " | Nut vua bam:" + btn);
     }
 
     // ===================== BLIP =====================
@@ -299,7 +383,7 @@ public class NyoTromCho : Script
         bool onFoot = !player.IsInVehicle();
         if (onFoot)
         {
-            if (dist > 1.5f) return;
+            if (dist > catchDistance) return;
         }
         else
         {
@@ -311,7 +395,7 @@ public class NyoTromCho : Script
         }
 
         DrawText3D(dog.Position + new Vector3(0, 0, 0.5f), "~g~[E]~w~ - Bat Cho");
-        if (Game.IsControlJustPressed(GTA.Control.Context) && !catching && !holding)
+        if (ActionPressed() && !catching && !holding)
         {
             catching = true;
             currentDog = dog;
@@ -321,6 +405,7 @@ public class NyoTromCho : Script
             PlayAnim(player, "mini@repair", "fixing_a_ped", 1, -1);
             sbRound = 0;
             StartSkillRound(true);
+            Screen.ShowSubtitle("Dang bat cho! Bam E khi vach trang nam trong vung xanh", 4000);
         }
     }
 
@@ -341,7 +426,7 @@ public class NyoTromCho : Script
         float cursor = t * 100f;
 
         // vẽ thanh
-        const float cx = 0.5f, cy = 0.88f, w = 0.30f, h = 0.022f;
+        const float cx = 0.5f, cy = 0.68f, w = 0.36f, h = 0.035f;
         Function.Call(Hash.DRAW_RECT, cx, cy, w + 0.004f, h + 0.008f, 0, 0, 0, 180);
         Function.Call(Hash.DRAW_RECT, cx, cy, w, h, 40, 40, 40, 220);
         float zoneLeft = cx - w / 2f + w * (sbPos / 100f);
@@ -349,9 +434,9 @@ public class NyoTromCho : Script
         Function.Call(Hash.DRAW_RECT, zoneLeft + zoneW / 2f, cy, zoneW, h, 80, 200, 120, 230);
         float curX = cx - w / 2f + w * (Math.Min(cursor, 100f) / 100f);
         Function.Call(Hash.DRAW_RECT, curX, cy, 0.004f, h + 0.012f, 255, 255, 255, 255);
-        DrawText2D(cx, cy - 0.045f, "Bam ~g~E~w~ khi thanh trang nam trong vung xanh (" + (sbRound + 1) + "/" + skillRounds + ")");
+        DrawText2D(cx, cy - 0.07f, "Bam ~g~E~w~ khi thanh trang nam trong vung xanh (" + (sbRound + 1) + "/" + skillRounds + ")");
 
-        if (Game.IsControlJustPressed(GTA.Control.Context))
+        if (ActionPressed())
         {
             if (cursor >= sbPos && cursor <= sbPos + sbWidth)
             {
@@ -442,8 +527,8 @@ public class NyoTromCho : Script
             nextBark = Game.GameTime + rnd.Next(15000, 30001);
         }
 
-        Screen.ShowHelpTextThisFrame("Nhan ~INPUT_DETONATE~ de tha cho");
-        if (Game.IsControlJustPressed(GTA.Control.Detonate))
+        Screen.ShowHelpTextThisFrame("Nhan G de tha cho");
+        if (ReleasePressed())
             ReleaseDog(true);
     }
 
@@ -492,7 +577,7 @@ public class NyoTromCho : Script
         if (player.Position.DistanceTo(sellPos) > 2f) return;
 
         DrawText3D(sellPos, "~g~[E]~w~ - Ban Cho");
-        if (!Game.IsControlJustPressed(GTA.Control.Context)) return;
+        if (!ActionPressed()) return;
 
         if (!holding || currentDog == null || !currentDog.Exists())
         {
@@ -537,6 +622,7 @@ public class NyoTromCho : Script
 
     void PlayAnim(Ped ped, string dict, string anim, int flags, int duration)
     {
+        if (ped.IsInVehicle()) return;   // ngồi trên xe thì không đè hoạt ảnh lái xe
         Function.Call(Hash.REQUEST_ANIM_DICT, dict);
         int guard = 0;
         while (!Function.Call<bool>(Hash.HAS_ANIM_DICT_LOADED, dict) && guard++ < 100)
