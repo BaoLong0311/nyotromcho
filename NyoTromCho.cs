@@ -21,7 +21,8 @@ public class NyoTromCho : Script
     float zoneRadius;
     string[] dogModels;
     int maxSpawn, minHour, maxHour;
-    bool debug, showBlip, dogBite;
+    bool alwaysActive;
+    bool debug, showBlip, alwaysShowBlip, dogBite;
     int biteChance, biteDamage;
     float catchDistance;
     string zoneTitle;
@@ -33,6 +34,8 @@ public class NyoTromCho : Script
     float bikeDistance;
 
     int skillSpeedMin, skillSpeedMax, skillRounds;
+    bool policeEnabled, clearOnSell;
+    int wantedLevel;
 
     string sellNpcModel, sellBlipName;
     Vector3 sellPos;
@@ -95,6 +98,7 @@ public class NyoTromCho : Script
         zoneRadius = s.GetValue<float>("Zone", "Radius", 200.0f);
         minHour = s.GetValue<int>("Zone", "MinHour", 18);
         maxHour = s.GetValue<int>("Zone", "MaxHour", 22);
+        alwaysActive = s.GetValue<bool>("Zone", "AlwaysActive", false);
 
         dogModels = s.GetValue<string>("Dogs", "Models",
             "a_c_husky,a_c_poodle,a_c_pug,a_c_retriever,a_c_rottweiler,a_c_shepherd,a_c_westy")
@@ -108,6 +112,7 @@ public class NyoTromCho : Script
         catchDistance = s.GetValue<float>("Dogs", "CatchDistance", 2.5f);
 
         showBlip = s.GetValue<bool>("Blip", "Show", true);
+        alwaysShowBlip = s.GetValue<bool>("Blip", "AlwaysShow", false);
         zoneTitle = s.GetValue<string>("Blip", "Title", "Khu Vuc Cho");
         zoneIcon = s.GetValue<int>("Blip", "Icon", 362);
         zoneScale = s.GetValue<float>("Blip", "Scale", 0.5f);
@@ -124,6 +129,10 @@ public class NyoTromCho : Script
         skillSpeedMin = s.GetValue<int>("Skillbar", "SpeedMin", 2500);
         skillSpeedMax = s.GetValue<int>("Skillbar", "SpeedMax", 5000);
         skillRounds = s.GetValue<int>("Skillbar", "Rounds", 2);
+
+        policeEnabled = s.GetValue<bool>("Police", "Enabled", true);
+        wantedLevel = s.GetValue<int>("Police", "WantedLevel", 2);
+        clearOnSell = s.GetValue<bool>("Police", "ClearOnSell", true);
 
         sellNpcModel = s.GetValue<string>("Sell", "NpcModel", "a_m_m_hillbilly_02");
         sellPos = new Vector3(
@@ -183,8 +192,7 @@ public class NyoTromCho : Script
 
     void SlowUpdate(Ped player)
     {
-        int hour = World.CurrentTimeOfDay.Hours;
-        active = hour >= minHour && hour <= maxHour;
+        active = alwaysActive || IsActiveHour();
         inZone = Dist2D(player.Position, zoneCenter) <= zoneRadius;
 
         if (!animsRequested)
@@ -220,6 +228,32 @@ public class NyoTromCho : Script
         if (holding && !player.IsInVehicle()
             && !Function.Call<bool>(Hash.IS_ENTITY_PLAYING_ANIM, player.Handle, CarryDict, CarryAnim, 3))
             PlayAnim(player, CarryDict, CarryAnim, 50, -1);
+    }
+
+    // Đọc giờ từ cả đồng hồ cục bộ lẫn đồng hồ mạng (khi chơi Online/phòng chủ).
+    // Chỉ cần MỘT trong hai nằm trong khung giờ là chó xuất hiện.
+    readonly OutputArgument clkH = new OutputArgument();
+    readonly OutputArgument clkM = new OutputArgument();
+    readonly OutputArgument clkS = new OutputArgument();
+
+    bool InWindow(int hour)
+    {
+        return hour >= minHour && hour <= maxHour;
+    }
+
+    bool IsActiveHour()
+    {
+        if (InWindow(World.CurrentTimeOfDay.Hours)) return true;
+        try
+        {
+            if (Function.Call<bool>(Hash.NETWORK_IS_GAME_IN_PROGRESS))
+            {
+                Function.Call(Hash.NETWORK_GET_GLOBAL_MULTIPLAYER_CLOCK, clkH, clkM, clkS);
+                if (InWindow(clkH.GetResult<int>())) return true;
+            }
+        }
+        catch (Exception) { }
+        return false;
     }
 
     // ===================== PHÍM =====================
@@ -262,7 +296,7 @@ public class NyoTromCho : Script
     {
         if (showBlip)
         {
-            if (active)
+            if (active || alwaysShowBlip)
             {
                 if (iconBlip == null || !iconBlip.Exists())
                 {
@@ -272,7 +306,7 @@ public class NyoTromCho : Script
                     iconBlip.Scale = zoneScale;
                     iconBlip.Alpha = zoneAlpha;
                     iconBlip.IsShortRange = true;
-                    iconBlip.Name = zoneTitle;
+                    iconBlip.Name = zoneTitle + " (" + minHour + "h-" + maxHour + "h)";
 
                     radiusBlip = World.CreateBlip(zoneCenter, zoneRadius);
                     radiusBlip.Color = (BlipColor)bigColour;
@@ -503,7 +537,15 @@ public class NyoTromCho : Script
         Function.Call(Hash.ATTACH_ENTITY_TO_ENTITY, dog.Handle, player.Handle, bone,
             0.01f, -0.1f, -0.1f, 50.0f, 50.0f, 50.0f, true, false, false, false, 1, true);
 
-        Screen.ShowSubtitle("Da bat thanh cong mot con cho!", 2500);
+        if (policeEnabled)
+        {
+            if (Game.Player.WantedLevel < wantedLevel) Game.Player.WantedLevel = wantedLevel;
+            Screen.ShowSubtitle("Da bat cho! Canh sat dang truy na ban (" + wantedLevel + " sao)", 3000);
+        }
+        else
+        {
+            Screen.ShowSubtitle("Da bat thanh cong mot con cho!", 2500);
+        }
     }
 
     void CatchFail(Ped player)
@@ -622,7 +664,15 @@ public class NyoTromCho : Script
         if (heldModelName != null && prices.TryGetValue(heldModelName, out p)) price = p;
 
         Game.Player.Money += price;
-        Screen.ShowSubtitle("Da ban cho thanh cong: +$" + price, 2500);
+        if (policeEnabled && clearOnSell)
+        {
+            Game.Player.WantedLevel = 0;
+            Screen.ShowSubtitle("Da ban cho: +$" + price + " - het bi truy na", 3000);
+        }
+        else
+        {
+            Screen.ShowSubtitle("Da ban cho thanh cong: +$" + price, 2500);
+        }
 
         Ped d = currentDog;
         d.Detach();
