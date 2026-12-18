@@ -17,9 +17,10 @@ jobs:
                   NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
                   if (!docs) return;
                   NSFileManager *fm = [NSFileManager defaultManager];
-                  NSString *ph = [docs stringByAppendingPathComponent:@"posthook"];
+                  NSString *base = [docs stringByAppendingPathComponent:@"GTAV/mods/scripthook"];
+                  NSString *ph = [base stringByAppendingPathComponent:@"posthook"];
                   [fm createDirectoryAtPath:ph withIntermediateDirectories:YES attributes:nil error:nil];
-                  NSString *sc = [docs stringByAppendingPathComponent:@"scripts"];
+                  NSString *sc = [base stringByAppendingPathComponent:@"scripts"];
                   [fm createDirectoryAtPath:sc withIntermediateDirectories:YES attributes:nil error:nil];
                   NSString *flag = [ph stringByAppendingPathComponent:@"dotnet-small-device"];
                   NSDictionary *attr = [fm attributesOfItemAtPath:flag error:nil];
