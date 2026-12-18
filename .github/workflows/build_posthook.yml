@@ -1,0 +1,52 @@
+name: Build AutoPosthook
+on:
+  push:
+    paths:
+      - '.github/workflows/build_posthook.yml'
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Compile AutoPosthook.dylib
+        run: |
+          cat << 'EOF' > AutoPosthook.m
+          #import <Foundation/Foundation.h>
+          __attribute__((constructor)) static void initAutoPosthook(void) {
+              @autoreleasepool {
+                  NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                  if (!docs) return;
+                  NSFileManager *fm = [NSFileManager defaultManager];
+                  NSString *ph = [docs stringByAppendingPathComponent:@"posthook"];
+                  [fm createDirectoryAtPath:ph withIntermediateDirectories:YES attributes:nil error:nil];
+                  NSString *sc = [docs stringByAppendingPathComponent:@"scripts"];
+                  [fm createDirectoryAtPath:sc withIntermediateDirectories:YES attributes:nil error:nil];
+                  NSString *flag = [ph stringByAppendingPathComponent:@"dotnet-small-device"];
+                  NSDictionary *attr = [fm attributesOfItemAtPath:flag error:nil];
+                  if (!attr || [attr fileSize] == 0) {
+                      [@"1" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                  }
+                  NSString *dis = [ph stringByAppendingPathComponent:@"disabled-scripts"];
+                  NSString *txt = [NSString stringWithContentsOfFile:dis encoding:NSUTF8StringEncoding error:nil];
+                  if (txt && [txt.lowercaseString containsString:@"gtav_rlp"]) {
+                      NSMutableArray *keep = [NSMutableArray array];
+                      for (NSString *line in [txt componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+                          if (line.length > 0 && ![line.lowercaseString containsString:@"gtav_rlp"]) {
+                              [keep addObject:line];
+                          }
+                      }
+                      if (keep.count == 0) [fm removeItemAtPath:dis error:nil];
+                      else [[keep componentsJoinedByString:@"\n"] writeToFile:dis atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                  }
+              }
+          }
+          EOF
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -isysroot "$SDK" -dynamiclib -fobjc-arc -framework Foundation -install_name "@executable_path/Frameworks/AutoPosthook.dylib" AutoPosthook.m -o AutoPosthook.dylib
+          codesign --force --sign - AutoPosthook.dylib
+          ls -lh AutoPosthook.dylib
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoPosthook-dylib
+          path: AutoPosthook.dylib
